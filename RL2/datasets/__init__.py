@@ -1,5 +1,6 @@
 from .base import (
     BaseDataset,
+    WeightedMixtureDataset,
     get_dataloaders,
     get_tensor_dict,
     pack_tensor_dicts

@@ -53,6 +53,21 @@ Hugging Face dataset and various file types, *i.e.*, JSON, JSONL, CSV, Parquet, 
 All trainers support formats of both raw text and messages.
 The former is more flexible but may be model-specific.
 
+#### Mixing datasets
+
+To train on multiple datasets, use `paths` and optional `weights` instead of `path` (defaults to equal weights). Each path still supports the `split@path` syntax. If no test dataset is configured, every training dataset is split by `test_ratio` separately and the same weights are applied to the test mixture.
+
+```yaml
+data:
+  train:
+    paths:
+      - Chenmien/LIMO
+      - train@local/data.jsonl
+    weights: [0.8, 0.2]
+```
+
+For PPO, set `rollout.train.paths` / `rollout.train.weights` (and similarly for `rollout.test`) in the same way.
+
 #### SFT
 
 ```json
