@@ -1,0 +1,4 @@
+runs/
+*.nsys-rep
+*.sqlite
+__pycache__/
