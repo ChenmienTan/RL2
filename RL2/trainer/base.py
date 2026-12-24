@@ -1,6 +1,8 @@
 from typing import Dict, Any, Sequence
 from omegaconf import OmegaConf, DictConfig
 import glob
+import json
+import os
 import torch.distributed as dist
 import torch.distributed.checkpoint as dcp
 import wandb
@@ -46,6 +48,37 @@ class Trainer:
             ckpt["dataloader"] = self.train_dataloader.state_dict()
         return ckpt
 
+    def _save_rollout_buffer(self, checkpoint_dir: str):
+
+        rollout = getattr(self, "rollout", None)
+        if rollout is None or dist.get_rank() != 0:
+            return
+        if not getattr(rollout.config.train, "partial_rollout", False):
+            return
+
+        os.makedirs(checkpoint_dir, exist_ok=True)
+        path = os.path.join(checkpoint_dir, "rollout_buffer.json")
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(rollout.state_dict(), f, ensure_ascii=False)
+        os.replace(tmp_path, path)
+
+    def _load_rollout_buffer(self):
+
+        rollout = getattr(self, "rollout", None)
+        if rollout is None or dist.get_rank() != 0:
+            return
+        if not getattr(rollout.config.train, "partial_rollout", False):
+            return
+
+        path = os.path.join(
+            self.load_dir, "trainer", "rollout_buffer.json"
+        )
+        if not os.path.exists(path):
+            return
+        with open(path, "r", encoding="utf-8") as f:
+            rollout.load_state_dict(json.load(f))
+
     def load_ckpt(self, workers: Sequence[Worker]) -> int:
 
         if self.load_dir is None:
@@ -58,6 +91,7 @@ class Trainer:
         dcp.load(ckpt, checkpoint_id=f"{self.load_dir}/trainer")
         if dist.get_rank() == 0:
             self.train_dataloader.load_state_dict(ckpt["dataloader"])
+        self._load_rollout_buffer()
         return ckpt["step"]
 
     def save_ckpt(self, workers: Sequence[Worker], step: int):
@@ -74,6 +108,7 @@ class Trainer:
             self._get_ckpt(step),
             checkpoint_id=f"{save_dir}/trainer"
         )
+        self._save_rollout_buffer(f"{save_dir}/trainer")
 
     def save_model(self, workers: Sequence[Worker]):
 
