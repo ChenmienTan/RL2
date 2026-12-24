@@ -37,7 +37,9 @@ class RMTrainer(Trainer):
 
                 step += 1
                 self.critic.rm_step(tensor_dict, True, step)
-                self.save_ckpt((self.critic,), step)
+                saved = self.save_ckpt((self.critic,), step)
+                if self._handle_preemption((self.critic,), step, saved):
+                    return
 
             for tensor_dict in self.test_dataloader:
                 self.critic.rm_step(tensor_dict, False, step)

@@ -1,12 +1,72 @@
-from typing import Dict, Any, Sequence
+from typing import Dict, Any, Sequence, Optional
 from omegaconf import OmegaConf, DictConfig
-import glob
 import json
 import os
+import re
+import torch
 import torch.distributed as dist
 import torch.distributed.checkpoint as dcp
 import wandb
 from RL2.workers import Worker
+from RL2.utils.preemption import get_preemption_handler
+
+
+_CHECKPOINT_COMPLETE_FILE = "checkpoint_complete.json"
+_CHECKPOINT_DIR_PATTERN = re.compile(r"step(\d+)")
+
+
+def _checkpoint_step(path: str) -> Optional[int]:
+    name = os.path.basename(os.path.normpath(path))
+    match = _CHECKPOINT_DIR_PATTERN.fullmatch(name)
+    return int(match.group(1)) if match is not None else None
+
+
+def is_checkpoint_complete(checkpoint_dir: str) -> bool:
+    return os.path.isfile(
+        os.path.join(checkpoint_dir, _CHECKPOINT_COMPLETE_FILE)
+    )
+
+
+def find_latest_checkpoint(save_dir: str) -> Optional[str]:
+
+    if not os.path.isdir(save_dir):
+        return None
+
+    candidates = []
+    for name in os.listdir(save_dir):
+        path = os.path.join(save_dir, name)
+        step = _checkpoint_step(name)
+        if os.path.isdir(path) and step is not None:
+            candidates.append((step, path))
+
+    if not candidates:
+        return None
+
+    complete = [
+        (step, path)
+        for step, path in candidates
+        if is_checkpoint_complete(path)
+    ]
+    if complete:
+        return max(complete)[1]
+
+    # Backward compatibility for checkpoints saved before completion markers.
+    legacy = [
+        (step, path)
+        for step, path in candidates
+        if os.path.isfile(os.path.join(path, "trainer", ".metadata"))
+    ]
+    return max(legacy)[1] if legacy else None
+
+
+def _write_checkpoint_complete(save_dir: str, step: int):
+
+    os.makedirs(save_dir, exist_ok=True)
+    path = os.path.join(save_dir, _CHECKPOINT_COMPLETE_FILE)
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump({"step": step}, f)
+    os.replace(tmp_path, path)
 
 
 class Trainer:
@@ -14,12 +74,15 @@ class Trainer:
     def __init__(self, config: DictConfig):
         
         OmegaConf.resolve(config)
+
+        self.preemption = get_preemption_handler()
+        self.preemption.install()
+
         self.load_dir = config.trainer.load_ckpt_from
         if self.load_dir == "latest":
-            load_dirs = glob.glob(f"{config.trainer.save_dir}/step*")
-            self.load_dir = max(
-                load_dirs, key=lambda dir: int(dir.split("/step")[-1])
-            ) if load_dirs else None
+            self.load_dir = find_latest_checkpoint(
+                config.trainer.save_dir
+            )
         if self.load_dir is not None:
             if hasattr(config, "actor"):
                 config.actor.model_name = f"{self.load_dir}/actor/model"
@@ -94,12 +157,69 @@ class Trainer:
         self._load_rollout_buffer()
         return ckpt["step"]
 
-    def save_ckpt(self, workers: Sequence[Worker], step: int):
+    def _preemption_requested(self) -> bool:
 
-        if self.config.trainer.save_freq is None or step % self.config.trainer.save_freq != 0:
-            return
+        handler = getattr(self, "preemption", None)
+        requested = bool(handler.requested) if handler is not None else False
+
+        if dist.is_available() and dist.is_initialized():
+            device = (
+                torch.device("cuda", torch.cuda.current_device())
+                if dist.get_backend() == "nccl"
+                else torch.device("cpu")
+            )
+            flag = torch.tensor([int(requested)], dtype=torch.int32, device=device)
+            dist.all_reduce(flag, op=dist.ReduceOp.MAX)
+            requested = bool(flag.item())
+
+        return requested
+
+    def _handle_preemption(
+        self,
+        workers: Sequence[Worker],
+        step: int,
+        saved: bool
+    ) -> bool:
+
+        if not self._preemption_requested():
+            return False
+
+        if not saved:
+            self.save_ckpt(workers, step, force=True)
+
+        if dist.get_rank() == 0:
+            signal_num = getattr(self.preemption, "received_signal", None)
+            signal_msg = f" (signal {signal_num})" if signal_num is not None else ""
+            print(
+                f"Preemption requested{signal_msg}; saved checkpoint at "
+                f"step {step} and exiting.",
+                flush=True
+            )
+        return True
+
+    def save_ckpt(
+        self,
+        workers: Sequence[Worker],
+        step: int,
+        force: bool = False
+    ) -> bool:
+
+        if not force and (
+            self.config.trainer.save_freq is None
+            or step % self.config.trainer.save_freq != 0
+        ):
+            return False
 
         save_dir = f"{self.config.trainer.save_dir}/step{step}"
+        os.makedirs(save_dir, exist_ok=True)
+        rank = dist.get_rank()
+        if rank == 0:
+            marker_path = os.path.join(save_dir, _CHECKPOINT_COMPLETE_FILE)
+            if os.path.exists(marker_path):
+                os.remove(marker_path)
+        if dist.is_available() and dist.is_initialized():
+            dist.barrier()
+
         for worker in workers:
             worker_name = "actor" if "Actor" in worker.__class__.__name__ else "critic"
             worker.save_ckpt(f"{save_dir}/{worker_name}")
@@ -109,6 +229,13 @@ class Trainer:
             checkpoint_id=f"{save_dir}/trainer"
         )
         self._save_rollout_buffer(f"{save_dir}/trainer")
+        if dist.is_available() and dist.is_initialized():
+            dist.barrier()
+        if rank == 0:
+            _write_checkpoint_complete(save_dir, step)
+        if dist.is_available() and dist.is_initialized():
+            dist.barrier()
+        return True
 
     def save_model(self, workers: Sequence[Worker]):
 
