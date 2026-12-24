@@ -76,7 +76,13 @@ def test_rollout_buffer_state_dict_roundtrip():
     pytest.importorskip("sglang")
     pytest.importorskip("sglang_router")
     pytest.importorskip("aiohttp")
-    from RL2.workers.rollout import Rollout
+    try:
+        from RL2.workers.rollout import Rollout
+    except ImportError as exc:
+        pytest.skip(
+            "Rollout requires a working SGLang runtime (e.g. GPU sgl_kernel): "
+            f"{exc}"
+        )
 
     rollout = Rollout.__new__(Rollout)
     rollout.config = SimpleNamespace(
