@@ -44,10 +44,26 @@ class Sample:
 
     def to_json(self) -> Dict[str, Any]:
 
-        data = self.__dict__
+        data = dict(self.__dict__)
         data["metrics"] = dict(self.metrics)
-        data["status"] = self.status.value
+        data["status"] = (
+            self.status.value
+            if isinstance(self.status, self.Status)
+            else self.status
+        )
         return data
+
+    @classmethod
+    def from_json(cls, data: Dict[str, Any]) -> "Sample":
+
+        data = dict(data)
+        data["metrics"] = defaultdict(list, data.get("metrics", {}))
+        status = data.get("status", cls.Status.RUNNING.value)
+        data["status"] = (
+            status if isinstance(status, cls.Status)
+            else cls.Status(status)
+        )
+        return cls(**data)
 
 
 def initialize_state_dict(
@@ -233,6 +249,28 @@ class SampleGroup:
         print("\n")
         print(sample.state_text + sample.action_text)
         print("[Reward]", sample.metrics["rewards"][0])
+
+    def to_json(self) -> Dict[str, Any]:
+
+        return {
+            "samples": [sample.to_json() for sample in self.samples]
+        }
+
+    @classmethod
+    def from_json(
+        cls,
+        data: Dict[str, Any],
+        config: DictConfig,
+        tokenizer: AutoTokenizer
+    ) -> "SampleGroup":
+
+        group = cls.__new__(cls)
+        group.config = config
+        group.tokenizer = tokenizer
+        group.samples = [
+            Sample.from_json(sample) for sample in data["samples"]
+        ]
+        return group
 
     def save(self, step):
         

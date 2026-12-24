@@ -174,6 +174,34 @@ class Rollout:
         self.env = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.env)
 
+    def state_dict(self) -> Dict[str, Any]:
+        """
+        Serialize in-flight partial rollout groups for checkpointing.
+        Only called on rank 0, where `sample_buffer` lives.
+        """
+
+        return {
+            "sample_buffer": [
+                sample_group.to_json()
+                for sample_group in self.sample_buffer
+            ]
+        }
+
+    def load_state_dict(self, state_dict: Optional[Dict[str, Any]]):
+
+        if state_dict is None:
+            self.sample_buffer = []
+            return
+
+        self.sample_buffer = [
+            SampleGroup.from_json(
+                sample_group,
+                self.config.train,
+                self.tokenizer
+            )
+            for sample_group in state_dict.get("sample_buffer", [])
+        ]
+
     @time_logger("rollout")
     async def __call__(
         self,
