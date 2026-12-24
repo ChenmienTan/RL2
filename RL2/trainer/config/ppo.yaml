@@ -33,6 +33,8 @@ rollout:
     mem_fraction_static: 0.6
   train:
     path: null
+    paths: null
+    weights: null
     prompt_key: prompt
     messages_key: messages
     apply_chat_template: true
@@ -47,6 +49,8 @@ rollout:
     save_dir: ${trainer.save_dir}/train
   test:
     path: null
+    paths: null
+    weights: null
     prompt_key: ${rollout.train.prompt_key}
     messages_key: ${rollout.train.messages_key}
     apply_chat_template: ${rollout.train.apply_chat_template}

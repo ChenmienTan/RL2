@@ -1,5 +1,5 @@
 from typing import List, Optional, Dict, Sequence, Any, Tuple
-from omegaconf import DictConfig
+from omegaconf import OmegaConf, DictConfig
 import os
 import datasets
 import numpy as np
@@ -172,6 +172,165 @@ class StatefulCycleDataLoader(StatefulDataLoader):
         return data_list
 
 
+def _parse_dataset_paths(
+    config: DictConfig
+) -> Tuple[List[str], List[float]]:
+
+    path = config.get("path", None)
+    paths = config.get("paths", None)
+    if paths is not None and path is not None:
+        raise ValueError("Specify only one of `path` or `paths`.")
+
+    if paths is None:
+        if path is None:
+            raise ValueError("No dataset path configured. Set `path` or `paths`.")
+        if OmegaConf.is_list(path) or isinstance(path, (list, tuple)):
+            paths = list(path)
+        else:
+            paths = [path]
+    else:
+        paths = list(paths)
+
+    if len(paths) == 0:
+        raise ValueError("At least one dataset path is required.")
+    paths = [str(path) for path in paths]
+
+    weights = config.get("weights", None)
+    if weights is None or len(weights) == 0:
+        weights = [1.0] * len(paths)
+    else:
+        weights = [float(weight) for weight in weights]
+
+    if len(weights) != len(paths):
+        raise ValueError(
+            f"Expected one weight per dataset path ({len(paths)}), "
+            f"got {len(weights)}."
+        )
+    if any(not np.isfinite(weight) or weight <= 0 for weight in weights):
+        raise ValueError("Dataset weights must be finite and positive.")
+    if sum(weights) <= 0:
+        raise ValueError("Dataset weights must have a positive sum.")
+
+    return paths, weights
+
+
+def _has_dataset_config(config: DictConfig) -> bool:
+    return (
+        config.get("path", None) is not None
+        or config.get("paths", None) is not None
+    )
+
+
+class WeightedMixtureDataset:
+    """Deterministic weighted mixture of multiple map-style datasets.
+
+    The mixture has ``sum(len(dataset))`` examples. Each dataset contributes
+    a number of examples proportional to its weight; datasets are cycled when
+    they need to contribute more examples than they contain.
+    """
+
+    def __init__(
+        self,
+        datasets_: Sequence[Any],
+        weights: Sequence[float],
+        seed: int = 42
+    ):
+
+        if len(datasets_) == 0:
+            raise ValueError("WeightedMixtureDataset requires at least one dataset.")
+        if len(datasets_) != len(weights):
+            raise ValueError(
+                f"Number of datasets ({len(datasets_)}) must match "
+                f"number of weights ({len(weights)})."
+            )
+        if any(len(dataset) == 0 for dataset in datasets_):
+            raise ValueError("Cannot mix empty datasets.")
+
+        weights = np.asarray([float(weight) for weight in weights], dtype=np.float64)
+        if not np.all(np.isfinite(weights)) or np.any(weights <= 0):
+            raise ValueError("Dataset weights must be finite and positive.")
+        if weights.sum() <= 0:
+            raise ValueError("Dataset weights must have a positive sum.")
+
+        self.datasets = list(datasets_)
+        self.weights = weights / weights.sum()
+        total_size = sum(len(dataset) for dataset in self.datasets)
+        counts = self._allocate_counts(total_size)
+
+        rng = np.random.default_rng(seed)
+        sources, indices = [], []
+        for dataset_idx, count in enumerate(counts):
+            if count == 0:
+                continue
+            dataset_len = len(self.datasets[dataset_idx])
+            chunks, generated = [], 0
+            while generated < count:
+                permutation = rng.permutation(dataset_len)
+                chunks.append(permutation)
+                generated += len(permutation)
+            indices.append(np.concatenate(chunks)[:count])
+            sources.append(np.full(count, dataset_idx, dtype=np.int64))
+
+        self._sources = np.concatenate(sources)
+        self._indices = np.concatenate(indices)
+        order = rng.permutation(len(self._sources))
+        self._sources = self._sources[order]
+        self._indices = self._indices[order]
+
+    def _allocate_counts(self, total_size: int) -> List[int]:
+
+        exact = self.weights * total_size
+        counts = np.floor(exact).astype(np.int64)
+        remainder = int(total_size - counts.sum())
+        if remainder > 0:
+            order = np.argsort(-(exact - counts), kind="stable")
+            for idx in order[:remainder]:
+                counts[idx] += 1
+
+        positive = int(np.sum(self.weights > 0))
+        if total_size >= positive:
+            for idx in np.flatnonzero(self.weights > 0):
+                if counts[idx] == 0:
+                    donor = int(np.argmax(counts))
+                    if counts[donor] > 1:
+                        counts[donor] -= 1
+                        counts[idx] += 1
+        return counts.tolist()
+
+    def __len__(self):
+        return len(self._sources)
+
+    def __getitem__(self, idx: int):
+        source = int(self._sources[idx])
+        sample_idx = int(self._indices[idx])
+        return self.datasets[source][sample_idx]
+
+
+def _split_dataset(dataset: Any, test_ratio: float) -> Tuple[Any, Any]:
+
+    total_size = len(dataset)
+    if total_size == 0:
+        raise ValueError("Cannot split an empty dataset.")
+    indices = np.arange(total_size)
+    np.random.RandomState(42).shuffle(indices)
+    split_point = int(test_ratio * total_size)
+    train_indices, test_indices = indices[split_point:], indices[:split_point]
+    return (
+        dataset.select(train_indices.tolist()),
+        dataset.select(test_indices.tolist())
+    )
+
+
+def _build_weighted_dataset(
+    datasets_: Sequence[Any],
+    weights: Sequence[float]
+) -> Any:
+
+    if len(datasets_) == 1:
+        return datasets_[0]
+    return WeightedMixtureDataset(datasets_, weights)
+
+
 def get_dataloaders(
     dataset_cls: BaseDataset,
     config: DictConfig,
@@ -181,9 +340,8 @@ def get_dataloaders(
 
     def _load_dataset(path: str):
 
-        # TODO: support concatnating multiple datasets
         if "@" in path:
-            split, path = path.split("@")
+            split, path = path.split("@", 1)
         else:
             split, path = "train", path
 
@@ -204,18 +362,35 @@ def get_dataloaders(
             collate_fn=dataset.collate_fn
         )
 
-    train_dataset = _load_dataset(config.train.path)
-    if config.test.path:
-        test_dataset = _load_dataset(config.test.path)
+    train_paths, train_weights = _parse_dataset_paths(config.train)
+    train_raw_datasets = [_load_dataset(path) for path in train_paths]
+
+    if _has_dataset_config(config.test):
+        test_paths, test_weights = _parse_dataset_paths(config.test)
+        test_raw_datasets = [_load_dataset(path) for path in test_paths]
     else:
-        total_size = len(train_dataset)
-        indices = np.arange(total_size)
-        np.random.seed(42)
-        np.random.shuffle(indices)
-        split_point = int(config.test_ratio * total_size)
-        train_indices, test_indices = indices[split_point:], indices[:split_point]
-        test_dataset = train_dataset.select(test_indices)
-        train_dataset = train_dataset.select(train_indices)
+        splits = [
+            _split_dataset(dataset, config.test_ratio)
+            for dataset in train_raw_datasets
+        ]
+        train_raw_datasets = [train_split for train_split, _ in splits]
+        test_raw_datasets = [test_split for _, test_split in splits]
+        test_weights = train_weights
+
+        non_empty = [
+            (dataset, weight)
+            for dataset, weight in zip(test_raw_datasets, test_weights)
+            if len(dataset) > 0
+        ]
+        if not non_empty:
+            raise ValueError(
+                "The test split is empty; increase `test_ratio` or provide "
+                "an explicit test dataset."
+            )
+        test_raw_datasets, test_weights = map(list, zip(*non_empty))
+
+    train_dataset = _build_weighted_dataset(train_raw_datasets, train_weights)
+    test_dataset = _build_weighted_dataset(test_raw_datasets, test_weights)
 
     train_dataset = dataset_cls(config.train, tokenizer, train_dataset)
     test_dataset = dataset_cls(config.test, tokenizer, test_dataset)

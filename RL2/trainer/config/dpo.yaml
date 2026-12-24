@@ -6,6 +6,8 @@ defaults:
 data:
   train:
     path: null
+    paths: null
+    weights: null
     max_length: null
     batch_size: 128
     prompt_key: prompt
@@ -14,6 +16,8 @@ data:
     apply_chat_template: true
   test:
     path: null
+    paths: null
+    weights: null
     max_length: ${data.train.max_length}
     prompt_key: ${data.train.prompt_key}
     chosen_key: ${data.train.chosen_key}
