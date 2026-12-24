@@ -180,6 +180,10 @@ torchrun \
     <args>
 ```
 
+### Rollout Profiling
+
+See [`tools/rollout_perf`](./tools/rollout_perf) for a fixed-load SGLang probe, Nsight timeline analysis and measurements of how the SGLang CUDA Graph capture size interacts with rollout concurrency.
+
 ## Hyper-Parameters
 
 ### Training Engine Partition

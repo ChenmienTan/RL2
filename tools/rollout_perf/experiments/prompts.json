@@ -1,0 +1,10 @@
+[
+  {"group": 1, "prompt": "What is 3 + 5? Answer with an integer.", "answer": 8},
+  {"group": 2, "prompt": "What is 14 - 6? Answer with an integer.", "answer": 8},
+  {"group": 3, "prompt": "What is 3 times 4? Answer with an integer.", "answer": 12},
+  {"group": 4, "prompt": "What is 18 divided by 3? Answer with an integer.", "answer": 6},
+  {"group": 5, "prompt": "What is 27 + 15? Answer with an integer.", "answer": 42},
+  {"group": 6, "prompt": "What is 81 - 19? Answer with an integer.", "answer": 62},
+  {"group": 7, "prompt": "What is 7 times 8? Answer with an integer.", "answer": 56},
+  {"group": 8, "prompt": "What is 96 divided by 12? Answer with an integer.", "answer": 8}
+]
