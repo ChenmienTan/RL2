@@ -39,7 +39,9 @@ class DPOTrainer(Trainer):
                 step += 1
                 tensor_dict = self.ref_actor.compute_logps(tensor_dict, step, True)
                 self.actor.dpo_step(tensor_dict, True, step)
-                self.save_ckpt((self.actor,), step)
+                saved = self.save_ckpt((self.actor,), step)
+                if self._handle_preemption((self.actor,), step, saved):
+                    return
 
             for tensor_dict in self.test_dataloader:
                 tensor_dict = self.ref_actor.compute_logps(tensor_dict, step, True)

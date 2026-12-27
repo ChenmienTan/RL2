@@ -199,6 +199,12 @@ torchrun \
 
 See [`tools/rollout_perf`](./tools/rollout_perf) for a fixed-load SGLang probe, Nsight timeline analysis and measurements of how the SGLang CUDA Graph capture size interacts with rollout concurrency.
 
+### Checkpoints and Preemption
+
+A checkpoint is marked complete by a `checkpoint_complete.json` file written only after all worker and trainer state has been saved. `trainer.load_ckpt_from=latest` ignores incomplete `step*` directories.
+
+Sending `SIGTERM` (or `SIGUSR1` on POSIX systems) makes the trainer finish the current step, force-save a checkpoint even if `save_freq` has not been reached, and exit cleanly.
+
 ## Hyper-Parameters
 
 ### Training Engine Partition

@@ -46,11 +46,12 @@ class PPOTrainer(Trainer):
             await self.rollout(False, 0)
             return
 
-        initial = self.load_ckpt(
+        workers = (
             (self.actor, self.critic)
             if self.config.adv.estimator == "gae"
             else (self.actor,)
         )
+        initial = self.load_ckpt(workers)
         for step in trange(
             1,
             self.config.trainer.total_steps + 1,
@@ -73,22 +74,17 @@ class PPOTrainer(Trainer):
             self.actor.ppo_update(tensor_dict, step)
             if self.config.adv.estimator == "gae":
                 self.critic.ppo_update(tensor_dict, step)
-            self.save_ckpt(
-                (self.actor, self.critic)
-                if self.config.adv.estimator == "gae"
-                else (self.actor,),
-                step
-            )
+            saved = self.save_ckpt(workers, step)
+            if self._handle_preemption(workers, step, saved):
+                return
 
             self.actor.update_rollout(self.rollout, step)
             if self.config.trainer.test_freq is not None and step % self.config.trainer.test_freq == 0:
                 await self.rollout(False, step)
+            if self._handle_preemption(workers, step, saved):
+                return
 
-        self.save_model(
-            (self.actor, self.critic)
-            if self.config.adv.estimator == "gae"
-            else (self.actor,)
-        )
+        self.save_model(workers)
 
     @property
     def train_dataloader(self):
